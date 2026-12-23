@@ -3,6 +3,7 @@
 Runs in GitHub Actions (see .github/workflows/update-wall.yml for when). Opt-in only:
   * Discord: everyone who reacts with the fox emoji on the pinned sign-up message is on the wall; removing the reaction removes them.
   * Twitch:  redeeming the "Put me on the Lodge wall" channel-points reward adds you; "Take me off the Lodge wall" removes you.
+Someone who uses both gets one spot if their accounts are linked (WALL_ACCOUNT_LINKS secret, see links.py), and leaving on either removes them.
 Anyone in blocklist.txt (one "discord:<id>" / "twitch:<id>" / name per line) never appears.
 
 Outputs (layouts must match M4HallwayBuilder in the Unity project):
@@ -17,6 +18,8 @@ from pathlib import Path
 
 import requests
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from links import parse_links, possible_duplicates
 
 ROOT = Path(__file__).parent
 DOCS, STATE = ROOT / "docs", ROOT / "state"
@@ -148,23 +151,44 @@ def twitch_complete(h, bid, events):
 
 
 # ----------------------------------------------------------------------------- update the roster
-def update_roster(roster, discord, twitch, now):
-    m = roster["members"]
-    if discord is not None:  # the reaction list is the truth: add new reactors, drop anyone who removed theirs
-        for k in [k for k in m if k.startswith("discord:") and k not in discord]: del m[k]
-        for k, v in discord.items():
-            e = m.setdefault(k, {"joined": now}); e.update(v)
+def update_roster(roster, discord, twitch, now, links={}):
+    """Linked accounts (see links.py) leave together. A reaction can't be removed for someone, so a person who leaves through Twitch
+    while their reaction is still there is kept in roster["left"] until they remove it or redeem the join reward again."""
+    m, left = roster["members"], roster.setdefault("left", {})
+    if discord is not None:  # the reaction list is the truth: drop anyone who removed theirs
+        for k in [k for k in m if k.startswith("discord:") and k not in discord]:
+            for a in links.get(k, {k}): m.pop(a, None)
+        for k in [k for k in left if k not in discord]: del left[k]
     if twitch is not None:
         events, pics = twitch[0], twitch[1]
         for _, kind, uid, name, *_ in events:
-            k = f"twitch:{uid}"
+            k = f"twitch:{uid}"; person = links.get(k, {k})
             if kind == "join":
                 e = m.setdefault(k, {"joined": now}); e.update({"name": name, "avatar": pics.get(uid, "")})
+                for a in person: left.pop(a, None)
             else:
-                m.pop(k, None)
+                for a in person:
+                    m.pop(a, None)
+                    if a.startswith("discord:") and (discord is None or a in discord): left[a] = now
         for k, e in m.items():  # keep Twitch pictures current
             if k.startswith("twitch:") and k[7:] in pics: e["avatar"] = pics[k[7:]]
+    for k, v in (discord or {}).items():  # add new reactors, keep names and pictures current
+        if k not in left: m.setdefault(k, {"joined": now}).update(v)
     return roster
+
+
+def one_per_person(members, links, blocked):
+    """The people to show, as [(account, entry)]. Linked accounts share one spot: the Discord name and picture, and the earliest
+    join date. Blocking any of someone's accounts blocks them."""
+    out = {}
+    for k in sorted(members):  # "discord:" sorts before "twitch:"
+        person = links.get(k, frozenset({k}))
+        if person in out: continue
+        mine = [members[a] for a in sorted(person) if a in members]
+        if any(a in blocked for a in person) or any(e.get("name", "").lower() in blocked for e in mine):
+            out[person] = None; continue
+        out[person] = (k, {**mine[0], "joined": min(e["joined"] for e in mine)})
+    return [p for p in out.values() if p]
 
 
 # ----------------------------------------------------------------------------- render
@@ -219,10 +243,9 @@ def portrait_cell(img):
     return ImageOps.fit(img, (200, 240), Image.LANCZOS, centering=(0.5, 0.42))
 
 
-def render(roster, now_dt, placeholder_fox=None):
+def render(roster, now_dt, links={}):
     DOCS.mkdir(exist_ok=True); cache = ROOT / ".cache"; cache.mkdir(exist_ok=True)
-    bl = blocklist()
-    people = [(k, v) for k, v in roster["members"].items() if k.lower() not in bl and v.get("name", "").lower() not in bl]
+    people = one_per_person(roster["members"], links, blocklist())
     people.sort(key=lambda kv: kv[1]["joined"], reverse=True)  # newest first
     cutoff = (now_dt - dt.timedelta(days=NEW_DAYS)).isoformat()
     new = [p for p in people if p[1]["joined"] >= cutoff]
@@ -275,12 +298,14 @@ def publish_flag(now_dt):
 
 def main():
     now_dt = dt.datetime.now(dt.timezone.utc).replace(microsecond=0); now = now_dt.isoformat()
-    roster = load_roster()
+    roster, links = load_roster(), parse_links(os.environ.get("WALL_ACCOUNT_LINKS"))
     discord = discord_members()
     tw = twitch_events()
-    update_roster(roster, discord, tw, now)
+    update_roster(roster, discord, tw, now, links)
     save_roster(roster)
-    render(roster, now_dt)
+    render(roster, now_dt, links)
+    similar = len(possible_duplicates(roster["members"], links))
+    if similar: print(f"{similar} possible duplicate(s) by name; run links.py on your PC to see them")  # names stay out of the public log
     publish_flag(now_dt)
     if tw:  # only after everything is saved, so a crash can't lose a redemption
         twitch_complete(tw[2], tw[3], tw[0])

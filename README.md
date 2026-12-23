@@ -24,6 +24,22 @@ Hallway order: people who joined in the last 7 days first, then everyone else in
 
 `state/roster.json` is the list of people on the wall (platform, user id, display name, picture address, join date). `state/twitch.enc` is the Twitch token, **encrypted**; the key lives only in the repository's secrets. `blocklist.txt` keeps anyone off the wall.
 
+## One spot per person
+
+Someone who signs up on both Discord and Twitch gets two spots until you link their accounts. Linked people get one spot (Discord name and picture), and leaving on either platform removes them. If they leave through Twitch, their old 🦊 reaction no longer counts: to come back they redeem the join reward, or remove the reaction and add it again after the next update.
+
+The links are private, so they live in the `WALL_ACCOUNT_LINKS` secret. GitHub never shows a secret again, so keep your own copy in `account-links.txt` (ignored by git), one person per line:
+
+```
+discord:<user id> twitch:<user id>   # optional note
+```
+
+1. `git pull`, then `python links.py` lists unlinked sign-ups with similar names. The wall's log also says how many there are.
+2. Add a line for each pair you **know** is the same person. Names alone never merge anyone.
+3. Upload it from PowerShell: `Get-Content -Raw account-links.txt | gh secret set WALL_ACCOUNT_LINKS`. It applies at the next update.
+
+Tests: `python -m unittest`.
+
 ## Settings (repository → Settings → Secrets and variables → Actions)
 
 | Name | Kind | What |
@@ -33,5 +49,6 @@ Hallway order: people who joined in the last 7 days first, then everyone else in
 | `DISCORD_MESSAGE_ID` | variable | id of the pinned sign-up message |
 | `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | secrets | from the Twitch developer app (redirect URL `http://localhost:3000/`) |
 | `TWITCH_REFRESH_TOKEN`, `TWITCH_STATE_KEY` | secrets | from `setup/setup-twitch.ps1` (run once on your PC) |
+| `WALL_ACCOUNT_LINKS` | secret | optional: which Discord and Twitch accounts are the same person (see above) |
 
 Either platform can be left unconfigured; it's simply skipped.

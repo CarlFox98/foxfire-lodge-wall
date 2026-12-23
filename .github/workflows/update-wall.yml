@@ -64,6 +64,7 @@ jobs:
           TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
           TWITCH_REFRESH_TOKEN: ${{ secrets.TWITCH_REFRESH_TOKEN }}
           TWITCH_STATE_KEY: ${{ secrets.TWITCH_STATE_KEY }}
+          WALL_ACCOUNT_LINKS: ${{ secrets.WALL_ACCOUNT_LINKS }}
         run: python build.py
 
       - name: Save state if it changed
